@@ -1907,6 +1907,8 @@ def _clear_pending(sid: str | None = None) -> None:
             if sid is None or owner_sid == sid:
                 _answers[rid] = ""
                 ev.set()
+                _pending.pop(rid, None)
+                _pending_prompt_payloads.pop(rid, None)
 
 
 # ── Agent factory ────────────────────────────────────────────────────
@@ -9743,6 +9745,8 @@ def _respond(rid, params, key):
         _, ev = entry
         _answers[r] = params.get(key, "")
         ev.set()
+        _pending.pop(r, None)
+        _pending_prompt_payloads.pop(r, None)
     return _ok(rid, {"status": "ok"})
 
 

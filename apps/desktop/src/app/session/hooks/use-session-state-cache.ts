@@ -75,6 +75,7 @@ export function useSessionStateCache({
 }: SessionStateCacheOptions) {
   const busy = useStore($busy)
   const activeSessionIdRef = useRef<string | null>(null)
+  const previousActiveSessionRef = useRef<string | null>(null)
   const selectedStoredSessionIdRef = useRef<string | null>(null)
   const sessionStateByRuntimeIdRef = useRef(new Map<string, ClientSessionState>())
   const runtimeIdByStoredSessionIdRef = useRef(new Map<string, string>())
@@ -85,7 +86,24 @@ export function useSessionStateCache({
   const viewSessionIdRef = useRef<string | null>(null)
 
   useEffect(() => {
+    const prev = activeSessionIdRef.current
     activeSessionIdRef.current = activeSessionId
+
+    // Release message memory of the previously active session when switching
+    // to another session. Keeps the state entry (metadata, streamId, etc.)
+    // but drops the potentially large messages array so the renderer doesn't
+    // accumulate every session's full transcript in memory across the lifetime
+    // of the desktop app. The messages will be re-fetched from the backend
+    // when the user switches back.
+    if (prev && prev !== activeSessionId) {
+      const prevState = sessionStateByRuntimeIdRef.current.get(prev)
+      if (prevState && prevState.messages.length > 0) {
+        sessionStateByRuntimeIdRef.current.set(prev, {
+          ...prevState,
+          messages: []
+        })
+      }
+    }
   }, [activeSessionId])
 
   useEffect(() => {

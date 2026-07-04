@@ -30,10 +30,8 @@ from typing import Any, Dict, List, Optional
 
 from agent.conversation_compression import conversation_history_after_compression
 from agent.iteration_budget import IterationBudget
-from agent.model_metadata import (
-    estimate_messages_tokens_rough,
-    estimate_request_tokens_rough,
-)
+from agent.model_metadata import estimate_request_tokens_rough
+from agent.model_recommender import RecommenderConfig
 
 logger = logging.getLogger(__name__)
 
@@ -454,6 +452,46 @@ def build_turn_context(
             plugin_user_context = "\n\n".join(_ctx_parts)
     except Exception as exc:
         logger.warning("pre_llm_call hook failed: %s", exc)
+
+    # ── Model recommendation layer ────────────────────────────────────
+    # Pure-heuristic complexity assessment.  When the current model is a
+    # poor fit for the task, inject a note into the ephemeral context that
+    # instructs the LLM to call ``clarify`` and offer the user a switch.
+    try:
+        rec_cfg = RecommenderConfig.from_config(agent.__dict__.get("config", {}))
+        if rec_cfg.enabled:
+            # Lazy-init the per-session turn tracker.
+            _tracker = getattr(agent, "_model_rec_tracker", None)
+            if _tracker is None:
+                from agent.model_recommender import TurnTracker
+                _tracker = TurnTracker(min_turns=rec_cfg.min_turns_between_prompts)
+                agent._model_rec_tracker = _tracker
+            _tracker.tick(agent.session_id or "")
+
+            from agent.model_recommender import assess_complexity, build_recommendation_note
+            _rec = assess_complexity(
+                user_message=original_user_message,
+                conversation_history=conversation_history or [],
+                messages=messages,
+                current_model=getattr(agent, "model", "") or "",
+                is_first_turn=(not bool(conversation_history)),
+                cfg=rec_cfg,
+            )
+            if _rec.should_prompt and _tracker.should_ask(agent.session_id or ""):
+                _rec_note = build_recommendation_note(_rec)
+                if _rec_note:
+                    _tracker.record_prompt(agent.session_id or "")
+                    if plugin_user_context:
+                        plugin_user_context += "\n\n" + _rec_note
+                    else:
+                        plugin_user_context = _rec_note
+                    logger.info(
+                        "Model recommendation (%s → %s for %s): %s",
+                        _rec.current_model, _rec.recommended_tier, _rec.task_tier,
+                        _rec.reason,
+                    )
+    except Exception as exc:
+        logger.debug("Model recommendation check failed: %s", exc)
 
     # Per-turn file-mutation verifier state.
     agent._turn_failed_file_mutations = {}

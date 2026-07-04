@@ -63,7 +63,8 @@ from hermes_cli.fallback_config import get_fallback_chain
 # long-lived gateways (each AIAgent holds LLM clients, tool schemas,
 # memory providers, etc.).  LRU order + idle TTL eviction are enforced
 # from _enforce_agent_cache_cap() and _session_expiry_watcher() below.
-_AGENT_CACHE_MAX_SIZE = 128
+# Override via config.yaml agent.agent_cache_max_size.
+_AGENT_CACHE_MAX_SIZE = int(os.environ.get("HERMES_AGENT_CACHE_MAX_SIZE", "28"))
 _AGENT_CACHE_IDLE_TTL_SECS = 3600.0  # evict agents idle for >1h
 _PLATFORM_CONNECT_TIMEOUT_SECS_DEFAULT = 30.0
 _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT = 5.0
@@ -1545,6 +1546,10 @@ if _config_path.exists():
                 os.environ["HERMES_AUTO_CONTINUE_FRESHNESS"] = str(
                     _agent_cfg["gateway_auto_continue_freshness"]
                 )
+            if "agent_cache_max_size" in _agent_cfg:
+                os.environ["HERMES_AGENT_CACHE_MAX_SIZE"] = str(
+                    _agent_cfg["agent_cache_max_size"]
+                )
         _display_cfg = _cfg.get("display", {})
         if _display_cfg and isinstance(_display_cfg, dict):
             if "busy_input_mode" in _display_cfg:
@@ -2827,7 +2832,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
         # and _parse_session_key can't recover thread_id. Capped so it
         # cannot grow unbounded over a long-running gateway lifetime.
         self._session_sources: "OrderedDict[str, SessionSource]" = OrderedDict()
-        self._session_sources_max = 512
+        self._session_sources_max = 64  # reduced from 512 for desktop (aligned with agent cache)
 
         # Cache AIAgent instances per session to preserve prompt caching.
         # Without this, a new AIAgent is created per message, rebuilding the
@@ -7451,6 +7456,9 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                         _update_prompt_pending = getattr(self, "_update_prompt_pending", None)
                         if isinstance(_update_prompt_pending, dict):
                             _update_prompt_pending.pop(key, None)
+                        _queued_events = getattr(self, "_queued_events", None)
+                        if isinstance(_queued_events, dict):
+                            _queued_events.pop(key, None)
                         with self.session_store._lock:
                             entry.expiry_finalized = True
                             # Session finalization is a conversation boundary —

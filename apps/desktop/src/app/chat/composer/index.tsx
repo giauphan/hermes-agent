@@ -734,7 +734,16 @@ export function ChatBar({
           // Chinese "你好", Japanese, Korean) never reaches composer state, so
           // `hasComposerPayload` stays false and the send button stays hidden
           // until an unrelated edit forces a sync (#39614).
-          flushEditorToDraft(event.currentTarget)
+          //
+          // On Linux/Electron with ibus, the DOM may not have finalized the
+          // IME-composed text synchronously when compositionend fires.
+          // deferring DOM read to the next animation frame gives Chromium a
+          // paint cycle to settle the contentEditable, fixing Vietnamese IME
+          // input losing the first character (#IME-BUG).
+          const _editor = event.currentTarget
+          requestAnimationFrame(() => {
+            flushEditorToDraft(_editor)
+          })
         }}
         onCompositionStart={() => {
           composingRef.current = true

@@ -824,8 +824,38 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
 
     term.focus();
 
+    // --- IME composition workaround (#IME-BUG) -------------------------
+    // xterm.js v6 drops non-Korean IME (Vietnamese, Chinese, Japanese,
+    // etc.) composition data in its React synthetic event handler, which
+    // returns null for any `compositionend` with locale !== "ko" (Korean).
+    // This causes the first character of IME-composed text to be lost.
+    // We intercept `compositionend` directly on the hidden <textarea>
+    // and forward the composed text to the PTY if xterm.js's own handler
+    // didn't flush it (detected by the textarea still having our data
+    // after the next animation frame, which is after xterm's sync path
+    // has already cleared it on success).
+    const imeTextarea = (term as any).textarea as HTMLTextAreaElement | null;
+    const onImeCompositionEnd = (e: CompositionEvent) => {
+      const data = e.data;
+      const ws = wsRef.current;
+      if (!data || !ws || ws.readyState !== WebSocket.OPEN) return;
+      requestAnimationFrame(() => {
+        if (imeTextarea && imeTextarea.value === data) {
+          // xterm.js didn't flush this composition — send it manually
+          ws.send(data);
+          imeTextarea.value = '';
+        }
+      });
+    };
+    if (imeTextarea) {
+      imeTextarea.addEventListener('compositionend', onImeCompositionEnd);
+    }
+
     return () => {
       unmounting = true;
+      if (imeTextarea) {
+        imeTextarea.removeEventListener('compositionend', onImeCompositionEnd);
+      }
       syncMetricsRef.current = null;
       onDataDisposable?.dispose();
       onResizeDisposable?.dispose();

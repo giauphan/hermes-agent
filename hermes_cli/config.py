@@ -917,6 +917,10 @@ DEFAULT_CONFIG = {
     "max_live_sessions": 16,
     "agent": {
         "max_turns": 90,
+        # Max AIAgent instances cached in memory for the gateway.
+        # Lower for desktop single-user (e.g. 28), higher for multi-user gateways.
+        # Overrides the hardcoded default in gateway/run.py._AGENT_CACHE_MAX_SIZE.
+        "agent_cache_max_size": 28,
         # Inactivity timeout for gateway agent execution (seconds).
         # The agent can run indefinitely as long as it's actively calling
         # tools or receiving API responses.  Only fires when the agent has
@@ -1084,8 +1088,25 @@ DEFAULT_CONFIG = {
         # Affects gateway platforms, the TUI, and CLI /attach.  vision_analyze
         # remains available as a tool regardless of this setting — the routing
         # only controls how inbound user images are presented.
-        "image_input_mode": "auto",
-        "disabled_toolsets": [],
+        'image_input_mode': 'auto',
+        'disabled_toolsets': [],
+        # Model recommendation layer — heuristic complexity assessment that
+        # suggests switching to a more or less capable model based on task
+        # complexity.  Disabled by default (opt-in).
+        'model_recommendation': {
+            'enabled': False,
+            # When true, the agent asks via 'clarify'; when false, it logs
+            # the recommendation without interrupting the user.
+            'interactive': True,
+            # Minimum turns between recommendation prompts (anti-nag).
+            'min_turns_between_prompts': 5,
+            # Estimated request tokens above this → 'heavy' task.
+            'heavy_token_threshold': 30000,
+            # Estimated request tokens below this → 'lightweight' task.
+            'lightweight_token_threshold': 2000,
+            # Detect images, code blocks, and media file references.
+            'media_detection': True,
+        },
     },
     
     "terminal": {

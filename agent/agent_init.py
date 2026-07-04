@@ -1236,6 +1236,8 @@ def init_agent(
     agent._memory_nudge_interval = 10
     agent._turns_since_memory = 0
     agent._iters_since_skill = 0
+    # Model recommendation tracker (lazy — initialized on first use in turn_context).
+    agent._model_rec_tracker = None
     if not skip_memory:
         try:
             mem_config = _agent_cfg.get("memory", {})
