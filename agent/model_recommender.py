@@ -185,21 +185,49 @@ def _recommend_target_model(
     current_model: str,
     task_tier: str,
 ) -> str:
-    """Recommend which specific model to switch to.
+    """Recommend the cheapest model in the target tier.
 
-    For upgrade (task is heavier than model): recommend the cheapest
-    heavy model (DeepSeek V4 Pro).
-    For downgrade (task is lighter than model): recommend the
-    lightweight model (DeepSeek V4 Flash).
+    For upgrade (task heavier than model): find the cheapest model
+    in the heavy tier (DeepSeek V4 Pro or MiMo V2.5 Pro, both $1.74/M).
+    For downgrade (task lighter than model): find the cheapest model
+    in the lightweight tier (DeepSeek V4 Flash or MiMo V2.5, both $0.14/M).
+
+    Always picks the lowest-cost option to prioritise savings.
     Returns empty string if no clear target.
     """
     if task_tier == TIER_HEAVY:
-        # Upgrade: recommend the cheapest capable model
-        return "DeepSeek V4 Pro"
+        return _cheapest_in_tier(TIER_HEAVY)
     if task_tier == TIER_LIGHTWEIGHT:
-        # Downgrade: recommend the fast & cheap model
-        return "DeepSeek V4 Flash"
+        return _cheapest_in_tier(TIER_LIGHTWEIGHT)
     return ""
+
+
+def _cheapest_in_tier(tier: str) -> str:
+    """Find the cheapest model(s) in a tier from _KNOWN_MODELS.
+
+    Returns the display name(s) — e.g. ``"DeepSeek V4 Flash"`` or
+    ``"DeepSeek V4 Flash / MiMo V2.5"`` when there's a price tie.
+    """
+    candidates: list[tuple[Decimal, str]] = []
+    for info in _KNOWN_MODELS.values():
+        if info.tier == tier and info.input_price_per_million is not None:
+            candidates.append((info.input_price_per_million, info.display_name))
+
+    if not candidates:
+        return ""
+
+    # Sort by price ascending
+    candidates.sort(key=lambda x: x[0])
+    cheapest_price = candidates[0][0]
+
+    # Collect all models at the cheapest price
+    cheapest_names = [name for price, name in candidates if price == cheapest_price]
+    # Deduplicate (multiple model IDs may share a display name)
+    unique = list(dict.fromkeys(cheapest_names))
+
+    if len(unique) == 1:
+        return unique[0]
+    return " / ".join(unique)  # e.g. "DeepSeek V4 Flash / MiMo V2.5"
 
 
 def _get_model_pricing_str(model: str) -> str:
