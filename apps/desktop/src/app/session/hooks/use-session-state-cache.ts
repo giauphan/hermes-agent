@@ -24,6 +24,13 @@ import {
 
 import type { ClientSessionState } from '../../types'
 
+// Maximum number of session states to keep in the renderer cache. Each entry
+// holds at minimum a ClientSessionState object with metadata, and while active
+// sessions also hold the full messages array. This cap prevents the unbounded
+// accumulation of stale session states over long desktop sessions (the primary
+// driver of 10+GB renderer memory). Matches the gateway's agent cache size.
+const SESSION_STATE_CACHE_MAX = 30
+
 // Shallow per-message identity check. When a flush carries no transcript
 // changes, `preserveLocalAssistantErrors` returns the same message objects in
 // the same order, so reference equality per slot is enough to detect "nothing
@@ -79,6 +86,9 @@ export function useSessionStateCache({
   const selectedStoredSessionIdRef = useRef<string | null>(null)
   const sessionStateByRuntimeIdRef = useRef(new Map<string, ClientSessionState>())
   const runtimeIdByStoredSessionIdRef = useRef(new Map<string, string>())
+  // Tracks the order of session state access (most recent at the end) for LRU
+  // eviction when the cache exceeds SESSION_STATE_CACHE_MAX.
+  const accessOrderRef = useRef<string[]>([])
   const pendingViewStateRef = useRef<{ sessionId: string; state: ClientSessionState } | null>(null)
   const viewSyncRafRef = useRef<number | null>(null)
   // Runtime id whose transcript currently occupies `$messages` — lets the
@@ -114,10 +124,79 @@ export function useSessionStateCache({
     selectedStoredSessionIdRef.current = selectedStoredSessionId
   }, [selectedStoredSessionId])
 
+  // Evict the least-recently-used session state when the cache exceeds its
+  // cap, skipping the currently active session (whose messages are on screen).
+  // Removes both the `sessionStateByRuntimeIdRef` entry and its counterpart
+  // in `runtimeIdByStoredSessionIdRef` so stale mappings don't accumulate.
+  const evictOneIfOverCap = useCallback(() => {
+    const cache = sessionStateByRuntimeIdRef.current
+    const accessOrder = accessOrderRef.current
+    const activeId = activeSessionIdRef.current
+
+    if (cache.size <= SESSION_STATE_CACHE_MAX) {
+      return
+    }
+
+    // Scan access-order from oldest (front) to find a non-active session.
+    // Most of the time the oldest entry is already stale, but we skip the
+    // active session — its view state is on screen and must survive.
+    for (let i = 0; i < accessOrder.length; i++) {
+      const candidateId = accessOrder[i]
+
+      if (candidateId === activeId) {
+        continue
+      }
+
+      const candidate = cache.get(candidateId)
+
+      if (!candidate) {
+        // Stale access-order entry — clean it up and keep scanning.
+        accessOrder.splice(i, 1)
+        i--
+
+        continue
+      }
+
+      // Never evict a session that is mid-turn (busy/streaming) — the
+      // upstream will keep pushing state updates that would re-create it.
+      if (candidate.busy || candidate.streamId) {
+        continue
+      }
+
+      // Evict: remove from cache, clean up stored-session-id mapping, and
+      // drop from access order.
+      cache.delete(candidateId)
+      accessOrder.splice(i, 1)
+
+      if (candidate.storedSessionId) {
+        runtimeIdByStoredSessionIdRef.current.delete(candidate.storedSessionId)
+      }
+
+      return
+    }
+  }, [])
+
+  // Mark a runtime id as recently used by moving it to the end of the access
+  // order (most recently used). Called on every `ensureSessionState` hit so
+  // the eviction scanner above picks genuinely stale entries first.
+  const touchAccessOrder = useCallback((sessionId: string) => {
+    const order = accessOrderRef.current
+    const idx = order.indexOf(sessionId)
+
+    if (idx !== -1) {
+      order.splice(idx, 1)
+    }
+
+    order.push(sessionId)
+  }, [])
+
   const ensureSessionState = useCallback((sessionId: string, storedSessionId?: string | null) => {
     const existing = sessionStateByRuntimeIdRef.current.get(sessionId)
 
     if (existing) {
+      // Touch access order — this session was just referenced.
+      touchAccessOrder(sessionId)
+
       if (storedSessionId !== undefined) {
         const previousStoredSessionId = existing.storedSessionId
         existing.storedSessionId = storedSessionId
@@ -140,13 +219,18 @@ export function useSessionStateCache({
 
     const created = createClientSessionState(storedSessionId ?? null)
     sessionStateByRuntimeIdRef.current.set(sessionId, created)
+    touchAccessOrder(sessionId)
 
     if (storedSessionId) {
       runtimeIdByStoredSessionIdRef.current.set(storedSessionId, sessionId)
     }
 
+    // Keep the cache bounded — evict the oldest non-active entry if we're
+    // over the limit after this insert.
+    evictOneIfOverCap()
+
     return created
-  }, [])
+  }, [evictOneIfOverCap, touchAccessOrder])
 
   const flushPendingViewState = useCallback(() => {
     const pending = pendingViewStateRef.current
@@ -290,6 +374,16 @@ export function useSessionStateCache({
       }
 
       syncSessionStateToView(sessionId, next)
+
+      // When a background session completes its turn (busy flips to false)
+      // and it's not the one on screen, drop its messages to free memory.
+      // The active session's messages are kept for the visible transcript.
+      if (previous.busy && !next.busy && sessionId !== activeSessionIdRef.current) {
+        sessionStateByRuntimeIdRef.current.set(sessionId, {
+          ...next,
+          messages: []
+        })
+      }
 
       return next
     },
